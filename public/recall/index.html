@@ -32,7 +32,57 @@ warehouse|仓库|Boxes are stored in a large ___ before shipping.
 disaster|灾难|The earthquake was a natural ___.
 labels|标签（复数）|Read the ___ on both bottles.`.split('\n').map(x=>x.split('|'))
 const $=id=>document.getElementById(id),norm=x=>x.trim().toLowerCase().replace(/\s+/g,' '),esc=x=>x.replaceAll('&','&amp;').replaceAll('<','&lt;'),day=()=>Math.floor((Date.now()+28800000)/86400000)
-let data=JSON.parse(localStorage.recall1||'{"extra":[],"log":{}}'),words=seed.concat(data.extra),save=()=>localStorage.recall1=JSON.stringify(data),state=w=>data.log[':'+w[0]]||{n:0,d:0,e:0},due=()=>words.filter(w=>state(w).d<=day()),weak=()=>words.filter(w=>state(w).e&&state(w).n<3),queue,i,miss,mode,locked
+
+const secret=location.hash.slice(1),shared=/^[0-9a-f]{64}$/.test(secret),api='https://recall-english.blackrimmedlol.chatgpt.site/progress'
+const localKey=shared?'recallShared1':'recall1'
+const statusLine=document.querySelector('footer')
+function save(){localStorage.setItem(localKey,JSON.stringify(data));if(shared)syncNow()}
+let busy=false,again=false
+const enc=new TextEncoder(),decode=new TextDecoder()
+async function digest(s){return new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(s)))}
+function merge(x,y){
+let log={...x.log},extra=x.extra.slice()
+for(let [k,v] of Object.entries(y.log))if(!log[k]||(v.t||0)>(log[k].t||0))log[k]=v
+for(let a of y.extra)if(!extra.some(b=>norm(a[0])===norm(b[0])))extra.push(a)
+return {extra,log}
+}
+async function syncNow(){
+if(!shared)return
+if(busy){again=true;return}
+busy=true
+statusLine.textContent='正在同步…'
+try{
+let key=await crypto.subtle.importKey('raw',await digest('encrypt'+secret),'AES-GCM',false,['encrypt','decrypt'])
+let token=Array.from(await digest('write'+secret),v=>v.toString(16).padStart(2,'0')).join('')
+let r=await fetch(api,{cache:'no-store',signal:AbortSignal.timeout(12000)})
+if(!r.ok)throw Error('读取失败')
+let version=r.headers.get('version'),raw=await r.text(),cloud={extra:[],log:{}}
+if(raw!=='empty'){
+let bytes=Uint8Array.from(atob(raw),x=>x.charCodeAt(0))
+cloud=JSON.parse(decode.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},key,bytes.slice(12))))
+}
+let old=JSON.stringify(data)
+data=merge(cloud,data);words=seed.concat(data.extra)
+let body=JSON.stringify(data)
+localStorage.setItem(localKey,body)
+if(old!==body&&$('app').querySelector('.hero'))home()
+if(body!==JSON.stringify(cloud)||raw==='empty'){
+let iv=crypto.getRandomValues(new Uint8Array(12)),bytes=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(body)))
+let blob=btoa(Array.from([...iv,...bytes],x=>String.fromCharCode(x)).join(''))
+let w=await fetch(api,{method:'POST',headers:{'X-Write':token,Version:version},body:blob,signal:AbortSignal.timeout(12000)})
+if(!w.ok)throw Error('写入失败 '+w.status)
+}
+statusLine.textContent='✓ 已同步至云端 · '+new Date().toLocaleTimeString('zh-CN')
+}catch(e){statusLine.textContent='已保存在本机 · 云端同步未完成，点击重试 · '+e.message}
+finally{busy=false;if(again){again=false;syncNow()}}
+}
+if(shared){
+statusLine.onclick=syncNow
+addEventListener('online',syncNow)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncNow()})
+setInterval(()=>{if(!document.hidden)syncNow()},60000)
+}
+let data=JSON.parse(localStorage.getItem(localKey)||'{"extra":[],"log":{}}'),words=seed.concat(data.extra),state=w=>data.log[':'+w[0]]||{n:0,d:0,e:0},due=()=>words.filter(w=>state(w).d<=day()),weak=()=>words.filter(w=>state(w).e&&state(w).n<3),queue,i,miss,mode,locked
 function show(html){$('app').innerHTML=html;window.scrollTo(0,0)}
 const back='<button class=plain onclick="home()">← 返回首页</button>'
 function home(){let n=due().length;show(`<div class=hero><svg viewBox="0 0 240 200" aria-hidden="true"><g stroke="#193c32" stroke-width="4" stroke-linejoin="round"><rect x="56" y="28" width="134" height="150" rx="14" fill="#77baa0" transform="rotate(-15 123 103)"/><g transform="rotate(10 138 105)"><rect x="70" y="30" width="134" height="150" rx="14" fill="#fffef3"/><path d="M95 60h80M95 73h48" stroke-linecap="round"/><circle cx="115" cy="112" r="5"/><circle cx="158" cy="112" r="5"/><path d="M119 133q18 21 36 0" fill="none" stroke-linecap="round"/></g><path fill="#ffce62" d="M190 7q4 30 32 32-28 4-32 33-6-29-33-33 27-3 33-32Z"/><path d="M18 97l18 4M24 77l14 10"/></g></svg><small>今日复习　/　每轮最多 10 题</small><h1>${n?'还有 '+n+' 题待复习':'今天复习完了'}</h1><button class=main onclick="start(${n?'due()':'words.slice()'},0)">${n?'开始复习':'随机加练'}　→</button></div><div class=stats>${[[words.length,'全部词条'],[weak().length,'易错词'],[words.filter(w=>state(w).n>=3).length,'已掌握']].map(([v,t])=>'<div><b>'+v+'</b><small>'+t+'</small></div>').join('')}</div><h2>专项练习</h2><button class=tile onclick="start(words.slice(),1)"><span>Aa</span>看中文，拼英文</button><button class=tile onclick="start(words.filter(w=>w[2]),2)"><span>_?</span>例句填空</button>${weak().length?'<button class=tile onclick="start(weak(),0)">重练易错词</button>':''}<button class=tile onclick="chat()"><span>✦</span>让 ChatGPT 考我</button><details><summary>怎么算掌握？</summary><p>首次答对后，隔 1 天、3 天再测。连续三次到期答对才计为掌握，之后隔 7、14、30 天复测。同日加练不升级。答错或跳过会清零，今天可重练。</p></details>`)}
@@ -42,12 +92,15 @@ let [w,z,s]=queue[i],grammar=['much','many'].includes(w),gap=grammar||s&&(mode==
 show(`<div class=row>${back}<small>第 ${i+1} / ${queue.length} 题</small></div><progress value="${i}" max="${queue.length}"></progress><section><small>${grammar?'填入表示数量的词':gap?'根据中文补全句子':'写出对应的英文'}</small><h1>${gap?s:esc(z)}</h1>${gap&&!grammar?esc(z):''}<form onsubmit="grade(false);return false"><input aria-label="英文答案" id=ans placeholder="输入英文" autocomplete=off autocapitalize=off autocorrect=off spellcheck=false required><div id=feedback aria-live=polite><button class="main wide">提交答案</button><button type=button class=plain onclick="grade(true)">想不起来</button></div></form></section>`)}
 function grade(skip){if(locked)return;locked=true;let a=queue[i],[w,z,s]=a,r=state(a),ok=!skip&&norm($('ans').value)===norm(w)
 if(!ok){miss.push(a);r.e++;r.n=0;r.d=day()}else if(r.d<=day()){r.n++;r.d=day()+[0,1,3,7,14,30][Math.min(r.n,5)]}
-data.log[':'+w]=r;save();$('ans').disabled=true;$('feedback').innerHTML=`<b style="color:${ok?'#16714b':'#aa4728'}">${ok?'答对了':'再记一次'}</b><p>${esc(w+' · '+z)}</p>${s?'<p>'+s.replace('___','<mark>'+w+'</mark>')+'</p>':''}<p><small>${ok?'下次复习在 '+(r.d-day())+' 天后':'已加入本轮错词'}</small></p><button type=button class="main wide" onclick="i++;ask()">${i+1===queue.length?'查看结果':'下一题 →'}</button>`}
+r.t=Date.now();data.log[':'+w]=r;save();$('ans').disabled=true;$('feedback').innerHTML=`<b style="color:${ok?'#16714b':'#aa4728'}">${ok?'答对了':'再记一次'}</b><p>${esc(w+' · '+z)}</p>${s?'<p>'+s.replace('___','<mark>'+w+'</mark>')+'</p>':''}<p><small>${ok?'下次复习在 '+(r.d-day())+' 天后':'已加入本轮错词'}</small></p><button type=button class="main wide" onclick="i++;ask()">${i+1===queue.length?'查看结果':'下一题 →'}</button>`}
 function book(){show(back+'<h2>错词本 · '+words.length+'</h2><input id=q placeholder="搜索中文或英文" oninput="list()"><div id=results></div>');list()}
 function list(){$('results').innerHTML=words.filter(w=>norm(w.join(' ')).includes(norm($('q').value))).map(a=>{let [w,z,s]=a,r=state(a);return '<article><small>'+(!r.d?'未测':r.n>=3?'已掌握':r.n?'复习中':'待重练')+' · 错 '+r.e+' 次'+(r.d>day()?' · '+(r.d-day())+' 天后复测':'')+'</small><b>'+esc(w)+'</b>'+esc(z)+(s?'<br><small>'+s.replace('___',w)+'</small>':'')+'</article>'}).join('')||'没有匹配的词条'}
 function add(){show(back+'<h2>从微信粘贴错词</h2>每行一个，英文和中文之间留空格。<textarea id=raw placeholder="apple 苹果"></textarea><button class=main onclick="insert()">保存到错词本</button><p id=msg></p>')}
 function insert(){let left=[],n=0;for(let line of $('raw').value.trim().split('\n')){if(!line.trim())continue;let m=line.trim().match(/^([a-zA-Z' -]+?)\s+([\u3400-\u9fff].*)$/);if(!m||words.some(w=>norm(w[0])===norm(m[1]))){left.push(line);continue}let a=m.slice(1);words.push(a);data.extra.push(a);n++}save();$('raw').value=left.join('\n');$('msg').textContent='已新增 '+n+' 条。'+(left.length?'框内保留了重复或格式不符的内容。':'')}
 function chat(){let a=weak().length?weak():due().length?due():words;show(back+'<h2>让 ChatGPT 考我</h2>复制下面的内容，发回对话。优先抽易错词，对话成绩不会自动同步。<textarea readonly id=raw></textarea><button class=main onclick="copyText(this)">复制出题要求</button>');$('raw').value='从下列词库随机抽最多10题，每次只问一题，等我答完再判分。用新场景考拼写、填空和造句，不提前展示答案。注意单复数和时态，允许合理同义表达但标出目标词。答错请解释，隔几题换个句子重考，最后分别报告首次成绩和复测成绩。若抽到many或much，请考可数和不可数的区别。\n'+a.map(w=>w.slice(0,2).join(' ')).join('\n')}
 async function copyText(b){try{await navigator.clipboard.writeText($('raw').value);b.textContent='已复制'}catch{$('raw').select();b.textContent='已选中，请手动复制'}}
+if(shared&&!localStorage.getItem(localKey)&&localStorage.recall1&&confirm('将此浏览器之前的本地练习记录合并到专属进度吗？'))data=JSON.parse(localStorage.recall1)
+words=seed.concat(data.extra)
 home()
+syncNow()
 </script></html>
